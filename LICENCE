@@ -1,4 +1,4 @@
-Copyright (c) 2026 DA-COMPUTER
+Copyright (c) 2026 Da_Computer
 
 All Rights Reserved.
 
@@ -11,6 +11,18 @@ Permission is granted to view and run the Software for personal, non-commercial
 use only, unless otherwise explicitly authorized.
 
 --------------------------------------------------
+AI Assistance Notice
+--------------------------------------------------
+
+This Software was developed with the assistance of AI tools, including Claude
+(Anthropic), and was created through a "vibe-coded" process with significant
+human direction, iteration, and modification by the author.
+
+The author retains full ownership and control over the final Software and its
+implementation. AI assistance does not grant any rights to third parties to use,
+copy, or distribute this Software.
+
+--------------------------------------------------
 Third-Party API Notice
 --------------------------------------------------
 
@@ -18,7 +30,7 @@ This project interacts with an external public API known as the
 "Bloxd.io Code API", which is not owned or controlled by the author.
 
 API Source Repository:
-[INSERT API REPO LINK HERE]
+https://github.com/Bloxdy/code-api
 
 All rights to the Bloxd.io Code API, its implementation, and any associated
 code belong to their respective owners.
