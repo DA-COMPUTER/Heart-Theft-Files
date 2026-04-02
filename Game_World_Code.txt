@@ -27,7 +27,7 @@ const SPAWN_P1=[-344,-100,-20],SPAWN_P2=[-142,1000,181]
 
 const SAVE_SLOT=0,SAVE_ITEM="Bedrock"
 
-const DEBUG=true
+const DEBUG=false
 function dbg(tag,msg){if(DEBUG)api.log("[HT:"+tag+"] "+String(msg))}
 
 const nameKills={},nameDeaths={},nameSoulKeys={},nameMilestones={},nameIsEliminated={}
