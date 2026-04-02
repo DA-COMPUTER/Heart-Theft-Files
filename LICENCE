@@ -1,0 +1,66 @@
+Copyright (c) 2026 DA-COMPUTER
+
+All Rights Reserved.
+
+This software and associated files (the "Software") are the exclusive property
+of the author. No part of this Software may be copied, modified, distributed,
+published, sublicensed, or used in any form or by any means without prior
+written permission from the author.
+
+Permission is granted to view and run the Software for personal, non-commercial
+use only, unless otherwise explicitly authorized.
+
+--------------------------------------------------
+Third-Party API Notice
+--------------------------------------------------
+
+This project interacts with an external public API known as the
+"Bloxd.io Code API", which is not owned or controlled by the author.
+
+API Source Repository:
+[INSERT API REPO LINK HERE]
+
+All rights to the Bloxd.io Code API, its implementation, and any associated
+code belong to their respective owners.
+
+This project does NOT include, copy, or redistribute the source code of the
+Bloxd.io Code API. It only communicates with the API through external requests.
+
+The author makes no claim of ownership over the Bloxd.io Code API or its data
+and is not responsible for its availability, behavior, or content.
+
+Users of this Software are responsible for complying with any applicable
+terms, conditions, or usage policies associated with the Bloxd.io Code API.
+
+--------------------------------------------------
+Anti-Circumvention and Abuse Clause
+--------------------------------------------------
+
+You are strictly prohibited from using, analyzing, modifying, or interacting
+with this Software or its source code for the purpose of:
+
+- Bypassing, exploiting, or circumventing any security measures
+- Gaining unauthorized advantages within the associated game or services
+- Interfering with server functionality, game balance, or intended mechanics
+- Reverse engineering the Software with the intent to exploit vulnerabilities
+
+Any attempt to bypass, exploit, or undermine the integrity of the Software
+or its associated services may result in:
+
+- Immediate termination of access to the Software and related services
+- Permanent bans from associated platforms or servers
+
+This clause applies regardless of whether such actions are performed
+directly or through modified versions, automated tools, or third-party software.
+
+--------------------------------------------------
+Disclaimer
+--------------------------------------------------
+
+This Software is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose, and noninfringement.
+
+In no event shall the author be liable for any claim, damages, or other
+liability, arising from, out of, or in connection with the Software or the
+use or other dealings in the Software.
