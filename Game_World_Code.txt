@@ -1,0 +1,797 @@
+const SERVER_PASSWORD="changeme"
+const AUTH_TIMEOUT=25000
+const STEAL_PER_KILL=10,STARTING_MAX_HP=100,MIN_MAX_HP=0,BASE_MAX_HP=200
+const HP_PER_HEART=10,HEARTS_PER_ROW=10
+const STREAK_MILESTONES=[3,5,10,15,20]
+const MULTI_KILL_WINDOW=10000,MULTI_KILL_BONUSES={2:5,3:10,4:15,5:20}
+const MULTI_KILL_NAMES={2:"DOUBLE KILL",3:"TRIPLE KILL",4:"QUAD KILL",5:"RAMPAGE"}
+const BLOOD_MOON_INTERVAL=900000,BLOOD_MOON_DURATION=120000,BLOOD_MOON_STEAL_MULT=2
+const BLOOD_MOON_MUSIC="Enemy Marked",BLOOD_MOON_TINT=[0.5,0,0,0.25]
+const GOLDEN_HOUR_INTERVAL=840000,GOLDEN_HOUR_DURATION=120000
+const GOLDEN_HOUR_MUSIC="Adigold - Healing Thoughts",GOLDEN_HOUR_TINT=[0.4,0.3,0,0.2]
+const SOUL_SURGE_INTERVAL=1200000,SOUL_SURGE_DURATION=120000
+const SOUL_SURGE_MUSIC="Adigold - Butterfly Effect",SOUL_SURGE_TINT=[0,0.3,0.4,0.2]
+const HEART_FLOOD_INTERVAL=600000,HEART_FLOOD_DURATION=120000
+const HEART_FLOOD_MUSIC="Adigold - Just a Little Hope",HEART_FLOOD_TINT=[0,0.4,0.1,0.2]
+const PLAGUE_INTERVAL=1080000,PLAGUE_DURATION=120000,PLAGUE_TICK=30000
+const PLAGUE_MUSIC="cdk-Silence-Await",PLAGUE_TINT=[0.1,0.2,0,0.25]
+const HEART_VESSEL_ITEM="Faction Protector",SOUL_KEY_ITEM="Beacon"
+const LOSERS_REVENGE_ITEM="Block of Lapis Lazuli",JEWEL_ITEM="Dim Lamp On",CORE_ITEM="Dim Lamp Off"
+const SOUL_KEY_BONUS=100,MAX_SOUL_KEYS=2,HEART_MILESTONES=[15,20,30,40],LEADERBOARD_SIZE=5
+const VD="Heart Vessel",SKD="Soul Key",LRD="Loser's Revenge",JWD="Resurrection Jewel"
+const JEWEL_TTL=120000
+const MOONSTONE_CHEST="Moonstone Chest"
+const ADMIN_NAMES=["EyesInTheSkys"]
+const SPAWN_POS=[-243,5,80]
+const SPAWN_P1=[-344,-100,-20],SPAWN_P2=[-142,1000,181]
+
+const SAVE_SLOT=0,SAVE_ITEM="Bedrock"
+
+const DEBUG=true
+function dbg(tag,msg){if(DEBUG)api.log("[HT:"+tag+"] "+String(msg))}
+
+const nameKills={},nameDeaths={},nameSoulKeys={},nameMilestones={},nameIsEliminated={}
+const nameStreaks={},pendingAuth={},jewelCodes={},lastKillTime={},multiKillCount={}
+const idToName={},nameToId={},heartFloodBonus={}
+const allBounties={},bountyByTarget={}
+let nextBountyId=1
+const playerSales={}
+const authenticatedDbIds=new Set(),revengeKnightIds=[]
+let bloodMoonActive=false,bloodMoonTimer=0,bloodMoonElapsed=0
+let goldenHourActive=false,goldenHourTimer=0,goldenHourElapsed=0
+let soulSurgeActive=false,soulSurgeTimer=0,soulSurgeElapsed=0
+let heartFloodActive=false,heartFloodTimer=0,heartFloodElapsed=0
+let plagueActive=false,plagueTimer=0,plagueElapsed=0,plagueTickTimer=0
+let currentTopPlayerId=null,tickCounter=0,knightTimer=0,saveTimer=0,elimClearTimer=0
+const pendingSetup=new Set()
+const joinPos={},spawnTeleportTimers={},pendingConfirm={}
+const currentTitleHolders={mostDeaths:null,mostKills:null,highestStreak:null,lowestScore:null}
+let cachedBoard=[]
+
+function savePlayerData(id){
+    const n=getName(id);if(!n)return
+    dbg("save","saving "+n)
+    const myBounties=Object.values(allBounties).filter(b=>b.posterName===n).map(b=>({id:b.id,targetName:b.targetName,hearts:b.hearts}))
+    const ps=playerSales[n]
+    const mySales=ps?Object.entries(ps.orders).map(([oid,o])=>({id:parseInt(oid),item:o.item,amt:o.amt,pay:o.pay,payAmt:o.payAmt})):[]
+    const data={
+        maxHp:api.getClientOption(id,"maxHealth")||0,
+        kills:nameKills[n]||0,deaths:nameDeaths[n]||0,soulKeys:nameSoulKeys[n]||0,
+        eliminated:!!nameIsEliminated[n],milestones:nameMilestones[n]||{},
+        bounties:myBounties,sales:mySales,nextSaleId:ps?.nextId||1
+    }
+    try{api.setMoonstoneChestItemSlot(id,SAVE_SLOT,SAVE_ITEM,1,{customDisplayName:JSON.stringify(data)})}
+    catch(e){api.log("[HeartTheft] save failed for "+n+": "+String(e))}
+}
+function loadPlayerData(id){
+    try{
+        const item=api.getMoonstoneChestItemSlot(id,SAVE_SLOT)
+        if(!item?.attributes?.customDisplayName)return null
+        const d=JSON.parse(item.attributes.customDisplayName)
+        return{
+            maxHp:typeof d.maxHp==="number"?d.maxHp:STARTING_MAX_HP,
+            kills:typeof d.kills==="number"?d.kills:0,
+            deaths:typeof d.deaths==="number"?d.deaths:0,
+            soulKeys:typeof d.soulKeys==="number"?d.soulKeys:0,
+            eliminated:!!d.eliminated,
+            milestones:(d.milestones&&typeof d.milestones==="object")?d.milestones:{},
+            bounties:Array.isArray(d.bounties)?d.bounties:[],
+            sales:Array.isArray(d.sales)?d.sales:[],
+            nextSaleId:typeof d.nextSaleId==="number"?d.nextSaleId:1
+        }
+    }catch(e){api.log("[HeartTheft] load failed for id "+id+": "+String(e));return null}
+}
+
+function getName(id){return idToName[id]||""}
+function isAdmin(id){return ADMIN_NAMES.includes(getName(id))}
+function getKills(id){return nameKills[getName(id)]||0}
+function getStreak(id){return nameStreaks[getName(id)]||0}
+function getSoulKeys(id){return nameSoulKeys[getName(id)]||0}
+function getDeaths(id){return nameDeaths[getName(id)]||0}
+function isEliminated(id){return !!nameIsEliminated[getName(id)]}
+function getScore(id){const h=Math.round((api.getClientOption(id,"maxHealth")||0)/HP_PER_HEART);return(h*10)+(getKills(id)*5)-(getDeaths(id)*5)}
+function getMaxCap(id){return BASE_MAX_HP+getSoulKeys(id)*SOUL_KEY_BONUS}
+function getHeldSlot(id){return api.getItemSlot(id,api.getSelectedInventorySlotI(id))}
+function padStr(s,l){s=String(s);return s.length>=l?s.slice(0,l):s+" ".repeat(l-s.length)}
+function isAnyEventActive(){return bloodMoonActive||goldenHourActive||soulSurgeActive||heartFloodActive||plagueActive}
+function endAnyActiveEvent(){if(bloodMoonActive)endBloodMoon();else if(goldenHourActive)endGoldenHour();else if(soulSurgeActive)endSoulSurge();else if(heartFloodActive)endHeartFlood();else if(plagueActive)endPlague()}
+function rebuildBoard(){
+    cachedBoard=api.getPlayerIds().filter(id=>!pendingAuth[id]&&!pendingSetup.has(id)&&!isEliminated(id))
+        .map(id=>({id,name:getName(id),kills:getKills(id),deaths:getDeaths(id),maxHp:api.getClientOption(id,"maxHealth")||0,score:getScore(id)}))
+        .sort((a,b)=>b.score-a.score)
+    dbg("board","rebuilt, "+cachedBoard.length+" players")
+}
+function getSortedBoard(){return cachedBoard}
+function isLastPlace(id){return cachedBoard.length>1&&cachedBoard[cachedBoard.length-1].id===id}
+function getLeaderId(){return cachedBoard.length>0?cachedBoard[0].id:null}
+function broadcastAll(p){for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))api.sendMessage(id,p)}
+function refreshAll(){rebuildBoard();for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))updateDisplay(id)}
+function parseQuoted(s){const r=[];let cur="",inQ=false;for(const c of s){if(c==='"')inQ=!inQ;else if(c===' '&&!inQ){if(cur){r.push(cur);cur=""}}else cur+=c}if(cur)r.push(cur);return r}
+function addBounty(targetName,posterName,hearts){
+    const existing=bountyByTarget[targetName]
+    if(existing)removeBounty(existing)
+    const id=nextBountyId++
+    allBounties[id]={id,targetName,posterName,hearts}
+    bountyByTarget[targetName]=id
+    dbg("bounty","added #"+id+" on "+targetName+" by "+posterName)
+    return id
+}
+function removeBounty(bountyId){
+    const b=allBounties[bountyId];if(!b)return
+    delete bountyByTarget[b.targetName];delete allBounties[bountyId]
+    dbg("bounty","removed #"+bountyId)
+}
+function ensureSales(name){if(!playerSales[name])playerSales[name]={nextId:1,orders:{}}; return playerSales[name]}
+function listAllSales(){return Object.values(playerSales).flatMap(ps=>Object.values(ps.orders))}
+
+function eliminatePlayer(id){
+    const n=getName(id)
+    dbg("elim","eliminating "+n)
+    nameIsEliminated[n]=true
+    api.setClientOption(id,"maxHealth",0);api.setClientOption(id,"initialHealth",0);api.setClientOption(id,"secsToRespawn",999999)
+    savePlayerData(id);updateLB(id)
+    api.sendMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#cc0000"}},{str:"  YOU HAVE BEEN ELIMINATED! You have 0 hearts. Ask another player to use a Resurrection Jewel on you.",style:{color:"#ff4444"}}])
+    broadcastAll([{icon:"fa-solid fa-skull",style:{color:"#cc0000"}},{str:"  "+n+" has been eliminated and has 0 hearts!",style:{color:"#ff6666"}}])
+}
+function revivePlayer(id,newHp){
+    const n=getName(id)
+    dbg("revive","reviving "+n+" with "+newHp+" HP")
+    nameIsEliminated[n]=false
+    api.setClientOption(id,"maxHealth",newHp);api.setClientOption(id,"initialHealth",newHp);api.setClientOption(id,"secsToRespawn",5)
+    savePlayerData(id)
+}
+
+function computeTitleHolders(){
+    const allIds=api.getPlayerIds().filter(id=>!pendingAuth[id]&&!pendingSetup.has(id))
+    const activeNonElim=allIds.filter(id=>!isEliminated(id)).length
+    const result={mostDeaths:null,mostKills:null,highestStreak:null,lowestScore:null}
+    if(activeNonElim<3)return result
+    const eligible=allIds.filter(id=>!isEliminated(id)&&id!==currentTopPlayerId)
+    if(!eligible.length)return result
+    let maxD=0,maxK=0,maxS=2,minSc=Infinity,dId=null,kId=null,sId=null,lId=null
+    for(const id of eligible){
+        const d=getDeaths(id),k=getKills(id),s=getStreak(id),sc=getScore(id)
+        if(d>maxD){maxD=d;dId=id}
+        if(k>maxK){maxK=k;kId=id}
+        if(s>maxS){maxS=s;sId=id}
+        if(sc<minSc){minSc=sc;lId=id}
+    }
+    if(maxD>0)result.mostDeaths=dId
+    if(maxK>0)result.mostKills=kId
+    result.highestStreak=sId   
+    if(lId&&(getKills(lId)>0||getDeaths(lId)>0))result.lowestScore=lId
+    return result
+}
+function updateAllNameTags(){
+    const newH=computeTitleHolders()
+    const allIds=api.getPlayerIds().filter(id=>!pendingAuth[id]&&!pendingSetup.has(id))
+    for(const id of allIds){
+        let tag=null,col="default"
+        if(isAdmin(id)){
+            tag={subtitle:[{str:"🔑 Server Admin"}],subtitleBackgroundColor:"#330066"};col="purple"
+        } else if(id===currentTopPlayerId&&!isEliminated(id)){
+            tag={subtitle:[{str:"👑 LEADER"}],subtitleBackgroundColor:"#7a5500"};col="yellow"
+        } else if(newH.mostKills===id){
+            tag={subtitle:[{str:"⚔ Blade Master"}],subtitleBackgroundColor:"#660022"};col="red"
+        } else if(newH.highestStreak===id){
+            tag={subtitle:[{str:"⚡ Speed Wizard"}],subtitleBackgroundColor:"#004466"};col="cyan"
+        } else if(newH.mostDeaths===id){
+            tag={subtitle:[{str:"💀 Reincarnate"}],subtitleBackgroundColor:"#333333"}
+        } else if(newH.lowestScore===id){
+            tag={subtitle:[{str:"📉 Rock Bottom"}],subtitleBackgroundColor:"#2a1a00"}
+        }
+        api.setTargetedPlayerSettingForEveryone(id,"nameTagInfo",tag)
+        api.setTargetedPlayerSettingForEveryone(id,"nameColour",col)
+    }
+    Object.assign(currentTitleHolders,newH)
+}
+
+function updateCrown(){
+    const newTop=getLeaderId()
+    if(newTop&&newTop!==currentTopPlayerId&&currentTopPlayerId!==null){
+        broadcastAll([{icon:"fa-solid fa-crown",style:{color:"#ffd700"}},{str:"  "+getName(newTop)+" has taken the lead!",style:{color:"#ffee88"}}])
+    }
+    currentTopPlayerId=newTop
+    updateAllNameTags()
+}
+
+function checkMilestones(id,hp){
+    const n=getName(id);if(!nameMilestones[n])nameMilestones[n]={}
+    const h=Math.round(hp/HP_PER_HEART)
+    for(const m of HEART_MILESTONES)if(h>=m&&!nameMilestones[n][m]){
+        nameMilestones[n][m]=true
+        broadcastAll([{icon:"Max Health",style:{color:"#ff4d4d"}},{str:"  "+n+" reached "+m+" hearts!",style:{color:"#ff4444"}}])
+        api.playSound(id,h>=40?"trumpetFlare":"levelup",0.6,1.2)
+    }
+}
+
+function updateDisplay(id){
+    if(pendingAuth[id]||pendingSetup.has(id))return
+    const mxHp=api.getClientOption(id,"maxHealth")||0,hp=api.getHealth(id)||0
+    const tH=Math.round(mxHp/HP_PER_HEART),bH=Math.round(BASE_MAX_HP/HP_PER_HEART)
+    let rows=tH===0?"💀 ELIMINATED":" "
+    if(tH>0)for(let i=0;i<tH;i++){if(i>0&&i%HEARTS_PER_ROW===0)rows+="\n";rows+=i<bH?"❤":"💜"}
+    const n=getName(id)
+    const floodLine=heartFloodBonus[n]?"(+1 ❤ flood bonus)\n":""
+    const evt=bloodMoonActive?"🌕 BLOOD MOON — steal x2!\n":goldenHourActive?"⭐ GOLDEN HOUR — PvP blocked!\n":soulSurgeActive?"✨ SOUL SURGE — crafting halved!\n":heartFloodActive?"💚 HEART FLOOD — +1 free heart!\n":plagueActive?"☠ PLAGUE — losing hearts!\n":""
+    const sk=getSoulKeys(id)>0?"Keys:"+getSoulKeys(id)+"/"+MAX_SOUL_KEYS+"\n":""
+    const bid=bountyByTarget[n],bnt=bid?allBounties[bid]:null
+    const bn=bnt?"💰 BOUNTY #"+bid+": "+bnt.hearts+"h\n":""
+    const sr=getStreak(id)>=3?"🔥 Streak:"+getStreak(id)+"\n":""
+    const lp=isLastPlace(id)&&!isEliminated(id)?"⚔ LAST PLACE — craft Loser's Revenge!\n":""
+    const adm=isAdmin(id)?"🔑 Server Admin\n":""
+    const stats=evt+"╔═ YOUR STATS ═╗\n"+rows+"\n"+floodLine+"Max:"+mxHp+" HP:"+Math.round(hp)+"\nKills:"+getKills(id)+" D:"+getDeaths(id)+" Sc:"+getScore(id)+"\n"+sk+bn+sr+lp+adm+"╚══════════════╝\n"
+    const board=cachedBoard,myR=board.findIndex(r=>r.id===id),topN=board.slice(0,LEADERBOARD_SIZE)
+    const med=["🥇","🥈","🥉","④ ","⑤ "]
+    let lb=""
+    for(let i=0;i<topN.length;i++){const r=topN[i];lb+=(r.id===id?">":"  ")+med[i]+" "+padStr(r.name,11)+" "+padStr(r.score,4)+" "+padStr(Math.round(r.maxHp/HP_PER_HEART)+"h",4)+" "+r.kills+"k\n"}
+    if(myR>=LEADERBOARD_SIZE){const r=board[myR];lb+="...\n>#"+(myR+1)+" "+padStr(r.name,11)+" "+padStr(r.score,4)+" "+padStr(Math.round(r.maxHp/HP_PER_HEART)+"h",4)+" "+r.kills+"k\n"}
+    api.setClientOption(id,"RightInfoText",stats+"╔═ LEADERBOARD ══════╗\n"+lb+"╚═════════════════════╝")
+}
+function updateLB(id){
+    api.setTargetedPlayerSettingForEveryone(id,"lobbyLeaderboardValues",{score:getScore(id)})
+    const s=getScore(id)
+    api.setTargetedPlayerSettingForEveryone(id,"colorInLobbyLeaderboard",s>=200?"#ffd700":s>=100?"#ff8800":s>=50?"#ff4444":"")
+}
+
+function registerRecipes(id,half){
+    const s=v=>Math.max(1,Math.ceil(v*(half?0.5:1)))
+    api.editItemCraftingRecipes(id,HEART_VESSEL_ITEM,[{requires:[{items:["Knight Heart"],amt:s(10)},{items:["Golem Eye"],amt:s(5)},{items:["Rotten Brain"],amt:s(10)},{items:["Block of Moonstone"],amt:s(4)}],produces:1,station:"Workbench"}])
+    api.editItemCraftingRecipes(id,SOUL_KEY_ITEM,[{requires:[{items:["Faction Protector"],amt:s(1)},{items:["Draugr Knight Spawner Block"],amt:s(3)},{items:["Draugr Huntress Spawner Block"],amt:s(1)},{items:["Moonstone Pickaxe"],amt:s(2)}],produces:1,station:"Workbench"}])
+    api.editItemCraftingRecipes(id,LOSERS_REVENGE_ITEM,[{requires:[{items:["Knight Heart"],amt:s(5)},{items:["Rotten Brain"],amt:s(5)},{items:["Moonstone"],amt:s(10)}],produces:1,station:"Workbench"}])
+    api.editItemCraftingRecipes(id,CORE_ITEM,[{requires:[{items:["Obsidian"],amt:s(15)},{items:["Carved Messy Stone"],amt:s(10)},{items:["Jack o'Lantern"],amt:s(3)}],produces:1,station:"Workbench"}])
+    api.editItemCraftingRecipes(id,JEWEL_ITEM,[{requires:[{items:["Beacon"],amt:s(1)},{items:["Draugr Huntress Spawner Block"],amt:s(3)},{items:["Knight Sword"],amt:s(3)},{items:[CORE_ITEM],amt:s(1)}],produces:1,station:"Workbench"}])
+    api.removeItemCraftingRecipes(id,MOONSTONE_CHEST)
+}
+
+function spawnRevengeKnights(leaderId){
+    if(!api.playerIsInGame(leaderId))return
+    const p=api.getPosition(leaderId)
+    for(const [dx,,dz] of [[-3,0,0],[3,0,0],[0,0,3]]){const mob=api.attemptSpawnMob("Draugr Knight",p[0]+dx,p[1],p[2]+dz);if(mob){revengeKnightIds.push(mob);api.setMobAiState(mob,"chasing",{targetId:leaderId})}}
+    broadcastAll([{icon:"fa-solid fa-skull",style:{color:"#cc0000"}},{str:"  3 Draugr Knights hunt the leader! (Loser's Revenge)",style:{color:"#cc4444"}}])
+    dbg("knights","spawned 3 knights targeting leader "+getName(leaderId))
+}
+
+function applyTint(tint,music){for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id)){api.setClientOption(id,"cameraTint",tint);api.setClientOption(id,"music",music)}}
+function startBloodMoon(){endAnyActiveEvent();bloodMoonActive=true;bloodMoonElapsed=0;dbg("event","startBloodMoon");broadcastAll([{icon:"fa-solid fa-fire",style:{color:"#ff2200"}},{str:"  🌕 BLOOD MOON! Heart steals DOUBLED for 2 minutes!",style:{color:"#ff4400"}}]);applyTint(BLOOD_MOON_TINT,BLOOD_MOON_MUSIC);for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))api.playSound(id,"ominousBellHit",0.8,0.9);refreshAll()}
+function endBloodMoon(){bloodMoonActive=false;bloodMoonTimer=0;dbg("event","endBloodMoon");broadcastAll([{icon:"fa-solid fa-snowflake",style:{color:"#aaaaff"}},{str:"  The Blood Moon fades.",style:{color:"#8888cc"}}]);applyTint(null,null);refreshAll()}
+function startGoldenHour(){endAnyActiveEvent();goldenHourActive=true;goldenHourElapsed=0;dbg("event","startGoldenHour");broadcastAll([{icon:"fa-solid fa-star",style:{color:"#ffdd00"}},{str:"  ⭐ GOLDEN HOUR! PvP damage BLOCKED for 2 minutes! Mobs still hurt.",style:{color:"#ffcc00"}}]);applyTint(GOLDEN_HOUR_TINT,GOLDEN_HOUR_MUSIC);for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))api.playSound(id,"trumpetFlare",0.6,0.9);refreshAll()}
+function endGoldenHour(){goldenHourActive=false;goldenHourTimer=0;dbg("event","endGoldenHour");broadcastAll([{icon:"fa-solid fa-moon",style:{color:"#aaaaff"}},{str:"  Golden Hour ends. PvP restored.",style:{color:"#aaaaaa"}}]);applyTint(null,null);refreshAll()}
+function startSoulSurge(){endAnyActiveEvent();soulSurgeActive=true;soulSurgeElapsed=0;dbg("event","startSoulSurge");for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))registerRecipes(id,true);broadcastAll([{icon:"fa-solid fa-bolt",style:{color:"#44ddff"}},{str:"  ✨ SOUL SURGE! Crafting costs halved for 2 minutes!",style:{color:"#44ddff"}}]);applyTint(SOUL_SURGE_TINT,SOUL_SURGE_MUSIC);for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))api.playSound(id,"magicAccent1",0.8,1.0);refreshAll()}
+function endSoulSurge(){soulSurgeActive=false;soulSurgeTimer=0;dbg("event","endSoulSurge");for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))registerRecipes(id,false);broadcastAll([{icon:"fa-solid fa-moon",style:{color:"#aaaaff"}},{str:"  Soul Surge fades. Costs restored.",style:{color:"#aaaaaa"}}]);applyTint(null,null);refreshAll()}
+function startHeartFlood(){
+    endAnyActiveEvent();heartFloodActive=true;heartFloodElapsed=0;dbg("event","startHeartFlood")
+    for(const id of api.getPlayerIds()){if(pendingAuth[id]||pendingSetup.has(id)||isEliminated(id))continue;const n=getName(id),cur=api.getClientOption(id,"maxHealth")||0;api.setClientOption(id,"maxHealth",cur+HP_PER_HEART);heartFloodBonus[n]=HP_PER_HEART}
+    broadcastAll([{icon:"Max Health",style:{color:"#66ff88"}},{str:"  💚 HEART FLOOD! Everyone gains +1 free heart for 2 minutes!",style:{color:"#66ff88"}}])
+    applyTint(HEART_FLOOD_TINT,HEART_FLOOD_MUSIC);for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))api.playSound(id,"exp_levelup",0.7,0.9);refreshAll()
+}
+function endHeartFlood(){
+    heartFloodActive=false;heartFloodTimer=0;dbg("event","endHeartFlood")
+    for(const id of api.getPlayerIds()){if(pendingAuth[id]||pendingSetup.has(id)||isEliminated(id))continue;const n=getName(id),bonus=heartFloodBonus[n]||0;if(bonus>0){const newMax=Math.max(0,(api.getClientOption(id,"maxHealth")||0)-bonus);api.setClientOption(id,"maxHealth",newMax);if((api.getHealth(id)||0)>newMax)api.setHealth(id,newMax);delete heartFloodBonus[n];savePlayerData(id)}}
+    broadcastAll([{icon:"fa-solid fa-moon",style:{color:"#aaaaff"}},{str:"  Heart Flood recedes. Bonus heart removed.",style:{color:"#aaaaaa"}}]);applyTint(null,null);refreshAll()
+}
+function startPlague(){endAnyActiveEvent();plagueActive=true;plagueElapsed=0;plagueTickTimer=0;dbg("event","startPlague");broadcastAll([{icon:"fa-solid fa-skull",style:{color:"#44aa00"}},{str:"  ☠ THE PLAGUE SPREADS! Lose 1 heart every 30s for 2 minutes!",style:{color:"#88cc44"}}]);applyTint(PLAGUE_TINT,PLAGUE_MUSIC);for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))api.playSound(id,"horrorMaleDrone",0.6,0.8);refreshAll()}
+function plagueTick(){
+    dbg("plague","tick")
+    for(const id of api.getPlayerIds()){if(pendingAuth[id]||pendingSetup.has(id)||isEliminated(id))continue;const cur=api.getClientOption(id,"maxHealth")||0;if(cur<=0)continue;const newMax=Math.max(0,cur-HP_PER_HEART);api.setClientOption(id,"maxHealth",newMax);if(newMax===0)eliminatePlayer(id);else{if((api.getHealth(id)||0)>newMax)api.setHealth(id,newMax);api.sendFlyingMiddleMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#88cc44"}},{str:"  ☠ -1 heart (Plague)",style:{color:"#88cc44"}}],60);savePlayerData(id)}updateLB(id)}
+}
+function endPlague(){plagueActive=false;plagueTimer=0;dbg("event","endPlague");broadcastAll([{icon:"fa-solid fa-snowflake",style:{color:"#aaffaa"}},{str:"  The Plague subsides.",style:{color:"#88cc88"}}]);applyTint(null,null);refreshAll()}
+
+function setupPlayer(id){
+    const name=api.getEntityName(id)
+    dbg("setup","setupPlayer for "+name)
+    idToName[id]=name;nameToId[name]=id
+    const saved=loadPlayerData(id)
+    nameKills[name]=saved?.kills??0;nameDeaths[name]=saved?.deaths??0
+    nameSoulKeys[name]=saved?.soulKeys??0;nameMilestones[name]=saved?.milestones??{}
+    nameIsEliminated[name]=saved?.eliminated??false;nameStreaks[name]=0
+    for(const b of (saved?.bounties||[])){allBounties[b.id]={id:b.id,targetName:b.targetName,posterName:name,hearts:b.hearts};bountyByTarget[b.targetName]=b.id;if(b.id>=nextBountyId)nextBountyId=b.id+1}
+    const ps=ensureSales(name)
+    ps.nextId=saved?.nextSaleId??1
+    for(const s of (saved?.sales||[]))ps.orders[s.id]={id:s.id,sellerName:name,item:s.item,amt:s.amt,pay:s.pay,payAmt:s.payAmt}
+    const maxHp=saved?.maxHp??STARTING_MAX_HP
+    api.setClientOption(id,"maxHealth",maxHp);api.setClientOption(id,"initialHealth",maxHp)
+    api.setClientOption(id,"lobbyLeaderboardInfo",{name:{displayName:"Name",sortPriority:0},score:{displayName:"Score",sortPriority:1}})
+    registerRecipes(id,soulSurgeActive)
+    if(bloodMoonActive){api.setClientOption(id,"cameraTint",BLOOD_MOON_TINT);api.setClientOption(id,"music",BLOOD_MOON_MUSIC)}
+    else if(goldenHourActive){api.setClientOption(id,"cameraTint",GOLDEN_HOUR_TINT);api.setClientOption(id,"music",GOLDEN_HOUR_MUSIC)}
+    else if(soulSurgeActive){api.setClientOption(id,"cameraTint",SOUL_SURGE_TINT);api.setClientOption(id,"music",SOUL_SURGE_MUSIC)}
+    else if(heartFloodActive){api.setClientOption(id,"maxHealth",maxHp+HP_PER_HEART);heartFloodBonus[name]=HP_PER_HEART;api.setClientOption(id,"cameraTint",HEART_FLOOD_TINT);api.setClientOption(id,"music",HEART_FLOOD_MUSIC)}
+    else if(plagueActive){api.setClientOption(id,"cameraTint",PLAGUE_TINT);api.setClientOption(id,"music",PLAGUE_MUSIC)}
+    if(nameIsEliminated[name]){api.setClientOption(id,"maxHealth",0);api.setClientOption(id,"initialHealth",0);api.setClientOption(id,"secsToRespawn",999999);api.sendMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#cc0000"}},{str:"  You are still eliminated (0 hearts). Ask someone to use a Resurrection Jewel on you.",style:{color:"#ff4444"}}])}
+    const bid=bountyByTarget[name];if(bid)api.sendMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#ff4444"}},{str:"  Reminder: Bounty #"+bid+" ("+allBounties[bid].hearts+"h) is on your head!",style:{color:"#ff8888"}}])
+    api.setCantChangeBlockRect(id,SPAWN_P1,SPAWN_P2)
+    const ps2=playerSales[name];const saleCount=ps2?Object.keys(ps2.orders).length:0;if(saleCount>0)api.sendMessage(id,[{icon:"fa-solid fa-cart-shopping",style:{color:"#ffdd00"}},{str:"  "+saleCount+" sale(s) from your last session have been restored. Use /sales to view.",style:{color:"#ffcc44"}}])
+    updateLB(id);refreshAll();updateCrown()
+    const greets=["Welcome","Greetings","Howdy","Hey there","Good to see you","Ahoy","Hello"]
+    const g=greets[Math.floor(Math.random()*greets.length)]
+    const topId=getLeaderId(),topName=topId?getName(topId):null
+    const evtStr=bloodMoonActive?"🌕 Blood Moon is active — steals x2!":goldenHourActive?"⭐ Golden Hour is active — PvP blocked!":soulSurgeActive?"✨ Soul Surge is active — crafting halved!":heartFloodActive?"💚 Heart Flood is active — +1 free heart!":plagueActive?"☠ The Plague is spreading — hearts draining!":null
+    if(saved){api.sendMessage(id,[{icon:"Max Health",style:{color:"#ff4d4d"}},{str:"  "+g+", "+name+"! Welcome back. Your "+Math.round((api.getClientOption(id,"maxHealth")||0)/HP_PER_HEART)+" hearts and stats have been restored.",style:{color:"#aaffcc"}}])}
+    else{api.sendMessage(id,[{icon:"Max Health",style:{color:"#ff4d4d"}},{str:"  "+g+", "+name+"! Welcome to Heart Theft. Kill players to steal their hearts. Use /guide for help.",style:{color:"#aaffcc"}}])}
+    if(topName&&topName!==name)api.sendMessage(id,[{icon:"fa-solid fa-crown",style:{color:"#ffd700"}},{str:"  Current leader: "+topName+" with "+Math.round((api.getClientOption(topId,"maxHealth")||0)/HP_PER_HEART)+" hearts.",style:{color:"#ffee88"}}])
+    if(evtStr)api.sendMessage(id,[{icon:"fa-solid fa-bolt",style:{color:"#ffdd00"}},{str:"  "+evtStr,style:{color:"#ffdd88"}}])
+    if(isAdmin(id)){
+        for(const oid of api.getPlayerIds()){
+            if(!pendingAuth[oid]&&!pendingSetup.has(oid)&&oid!==id)
+                api.sendMessage(oid,[{icon:"fa-solid fa-shield",style:{color:"#cc88ff"}},{str:"  🔑 Admin "+name+" has joined the server.",style:{color:"#cc88ff"}}])
+        }
+    }
+}
+
+onPlayerJoin=(id,fromGameReset)=>{
+    dbg("join","player joined, id="+id)
+    api.setCantChangeBlockRect(id,SPAWN_P1,SPAWN_P2)
+    try{const p=api.getPosition(id);joinPos[id]=[p[0],p[1],p[2]]}catch(e){joinPos[id]=[...SPAWN_POS]}
+    if(ADMIN_NAMES.includes(api.getEntityName(id))){pendingSetup.add(id);return}
+    if(!SERVER_PASSWORD){pendingSetup.add(id);return}
+    const dbId=api.getPlayerDbId(id)
+    if(authenticatedDbIds.has(dbId)){pendingSetup.add(id);api.sendMessage(id,[{icon:"fa-solid fa-lock-open",style:{color:"#66ff66"}},{str:"  Auto-authenticated. Loading your data...",style:{color:"#66ff66"}}]);return}
+    pendingAuth[id]=Date.now()
+    spawnTeleportTimers[id]=250
+    api.setPosition(id,SPAWN_POS)
+    api.sendMessage(id,[{icon:"fa-solid fa-lock",style:{color:"#ff8888"}},{str:"  Password required. /pw <password> within "+AUTH_TIMEOUT/1000+"s.",style:{color:"#ff8888"}}])
+}
+
+onPlayerLeave=(id)=>{
+    dbg("leave","player leaving, name="+getName(id))
+    savePlayerData(id)
+    const name=getName(id)
+    if(name){
+        if(heartFloodBonus[name])delete heartFloodBonus[name]
+        nameStreaks[name]=0;delete nameToId[name]
+    }
+    delete pendingAuth[id]
+    pendingSetup.delete(id)
+    delete joinPos[id];delete spawnTeleportTimers[id];delete pendingConfirm[id]
+    delete jewelCodes[id];delete lastKillTime[id];delete multiKillCount[id];delete idToName[id]
+    if(currentTopPlayerId===id)currentTopPlayerId=null
+    refreshAll();updateCrown()
+}
+
+doPeriodicSave=()=>{
+    dbg("save","doPeriodicSave")
+    for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))savePlayerData(id)
+}
+
+playerCommand=(id,command)=>{
+    const raw=command.trim().replace(/^\//,""),si=raw.indexOf(" ")
+    const cmd=(si>=0?raw.slice(0,si):raw).toLowerCase(),args=(si>=0?raw.slice(si+1):"").split(" ").filter(s=>s)
+    dbg("cmd",getName(id)+" used /"+cmd)
+    if(cmd==="pw"){
+        if(!SERVER_PASSWORD){api.sendMessage(id,[{str:"  No password configured.",style:{color:"#aaaaaa"}}]);return true}
+        if(args.join(" ")===SERVER_PASSWORD){
+            authenticatedDbIds.add(api.getPlayerDbId(id));delete pendingAuth[id]
+            delete spawnTeleportTimers[id]
+            const savedPos=joinPos[id];if(savedPos)api.setPosition(id,savedPos);delete joinPos[id]
+            pendingSetup.add(id)
+            api.sendMessage(id,[{icon:"fa-solid fa-lock-open",style:{color:"#66ff66"}},{str:"  Authenticated! Returning you to your position. Loading data...",style:{color:"#66ff66"}}])
+        } else api.kickPlayer(id,"Wrong password.")
+        return true
+    }
+    if(pendingAuth[id]||pendingSetup.has(id)){api.sendMessage(id,[{str:"  Please wait — your data is still loading.",style:{color:"#ff8888"}}]);return true}
+    if(cmd==="guide"){
+        const t=(args[0]||"").toLowerCase()
+        if(t===""||t==="items"){
+            api.sendMessage(id,[{str:"━━ CRAFTING ITEMS (place to activate) ━━",style:{color:"#ffdd00"}}])
+            api.sendMessage(id,[{icon:"Health",style:{color:"#ff88ff"}},{str:"  Heart Vessel (Faction Protector): Knight Heart x10, Golem Eye x5, Rotten Brain x10, Block of Moonstone x4 → +10 max HP",style:{color:"#ffffff"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-key",style:{color:"#ccaaff"}},{str:"  Soul Key (Beacon): Faction Protector x1, Draugr Knight Spawner x3, Draugr Huntress Spawner x1, Moonstone Pickaxe x2 → unlock 30/40h cap",style:{color:"#ffffff"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#cc0000"}},{str:"  Loser's Revenge (Block of Lapis Lazuli): Knight Heart x5, Rotten Brain x5, Moonstone x10 → LAST PLACE (5+ players): 2-3 random hearts + 3 knights on leader",style:{color:"#ffffff"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-gem",style:{color:"#888888"}},{str:"  Core of the Underworld (Dim Lamp Off): Obsidian x15, Carved Messy Stone x10, Jack o'Lantern x3 → component for Jewel",style:{color:"#ffffff"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-gem",style:{color:"#ff88ff"}},{str:"  Resurrection Jewel (Dim Lamp On): Beacon x1, Draugr Huntress Spawner x3, Knight Sword x3, Core x1 → code to revive 0h player",style:{color:"#ffffff"}}])
+        }
+        if(t===""||t==="events"){
+            api.sendMessage(id,[{str:"━━ EVENTS ━━",style:{color:"#ff8800"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-fire",style:{color:"#ff2200"}},{str:"  Blood Moon (~15min/2min): Steals DOUBLED.",style:{color:"#ff8888"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-star",style:{color:"#ffdd00"}},{str:"  Golden Hour (~14min/2min): PvP BLOCKED. Mobs still hurt.",style:{color:"#ffee88"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-bolt",style:{color:"#44ddff"}},{str:"  Soul Surge (~20min/2min): Crafting HALVED.",style:{color:"#44ddff"}}])
+            api.sendMessage(id,[{icon:"Max Health",style:{color:"#66ff88"}},{str:"  Heart Flood (~10min/2min): +1 free heart (removed when event ends).",style:{color:"#66ff88"}}])
+            api.sendMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#88cc44"}},{str:"  Plague (~18min/2min): -1 heart every 30s. Can eliminate!",style:{color:"#88cc44"}}])
+        }
+        if(t===""||t==="commands"){
+            api.sendMessage(id,[{str:"━━ COMMANDS ━━",style:{color:"#88aaff"}}])
+            api.sendMessage(id,[{str:"  /stats  /top  /guide [items|events|commands]",style:{color:"#cccccc"}}])
+            api.sendMessage(id,[{str:'  /bounty "<PlayerName>" <hearts>  /clearbounty <id>  /jewel "<PlayerName>" <code>',style:{color:"#cccccc"}}])
+            api.sendMessage(id,[{str:'  /sell "item" amt "pay" amt  /sales  /accept "<seller>" <id>  /cancelsale <id>',style:{color:"#cccccc"}}])
+            if(isAdmin(id))api.sendMessage(id,[{str:'  [ADMIN] /grant "<n>" hts|kills|deaths|soulkeys <amt>  /event <n>|stop  /tp to/here "<n>"  /remove "/reset "/restore "<n>"',style:{color:"#ffdd88"}}])
+        }
+        api.sendMessage(id,[{str:"  Full guide: tinyurl.com/sscs-guide",style:{color:"#88ffcc"}}])
+        return true
+    }
+    if(cmd==="stats"){
+        const mxHp=api.getClientOption(id,"maxHealth")||0,board=cachedBoard,rank=board.findIndex(r=>r.id===id)+1
+        api.sendMessage(id,[{str:"━ STATS — "+getName(id)+" ━",style:{color:"#ffdd00"}}])
+        api.sendMessage(id,[{icon:"Health",style:{color:"#ff4444"}},{str:"  HP:"+Math.round(api.getHealth(id)||0)+"/"+mxHp+"  Hearts:"+Math.round(mxHp/HP_PER_HEART)+(isEliminated(id)?" (ELIMINATED)":"")+"  Soul Keys:"+getSoulKeys(id)+"/"+MAX_SOUL_KEYS+"  Rank:#"+rank+"/"+board.length,style:{color:"#ffffff"}}])
+        api.sendMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#ff8800"}},{str:"  Kills:"+getKills(id)+"  Deaths:"+getDeaths(id)+"  Score:"+getScore(id)+"  Streak:"+getStreak(id)+(isLastPlace(id)?"  ⚔ LAST":""),style:{color:"#ffffff"}}])
+        return true
+    }
+    if(cmd==="top"){
+        const board=cachedBoard,med=["🥇","🥈","🥉","④","⑤"]
+        api.sendMessage(id,[{str:"━ LEADERBOARD ━",style:{color:"#ffd700"}}])
+        for(let i=0;i<Math.min(LEADERBOARD_SIZE,board.length);i++){const r=board[i];api.sendMessage(id,[{str:(med[i]||"#"+(i+1))+" "+r.name+"  Score:"+r.score+"  Kills:"+r.kills+"  Deaths:"+r.deaths,style:{color:r.id===id?"#ffdd44":"#cccccc"}}])}
+        return true
+    }
+    if(cmd==="bounty"){
+        const bparts=parseQuoted(si>=0?raw.slice(si+1):"")
+        const tName=bparts[0],hArg=parseInt(bparts[1])
+        if(!tName||isNaN(hArg)||hArg<1){api.sendMessage(id,[{str:'  Usage: /bounty "<PlayerName>" <hearts>',style:{color:"#ff8888"}}]);return true}
+        const tId=api.getPlayerId(tName)
+        if(!tId||!api.playerIsInGame(tId)){api.sendMessage(id,[{str:"  Player not found.",style:{color:"#ff8888"}}]);return true}
+        if(tId===id){api.sendMessage(id,[{str:"  Cannot bounty yourself.",style:{color:"#ff8888"}}]);return true}
+        const myMax=api.getClientOption(id,"maxHealth")||0,cost=hArg*HP_PER_HEART
+        if(myMax-cost<=0){api.sendMessage(id,[{str:"  Not enough hearts — that would eliminate you.",style:{color:"#ff8888"}}]);return true}
+        api.setClientOption(id,"maxHealth",myMax-cost);if((api.getHealth(id)||0)>myMax-cost)api.setHealth(id,myMax-cost)
+        const tN=getName(tId),bid=addBounty(tN,getName(id),hArg)
+        savePlayerData(id)
+        updateLB(id);refreshAll()
+        broadcastAll([{icon:"fa-solid fa-coins",style:{color:"#ffdd00"}},{str:"  "+getName(id)+" placed Bounty #"+bid+" ("+hArg+"h) on "+tN+"!",style:{color:"#ffaa00"}}])
+        api.sendMessage(tId,[{icon:"fa-solid fa-skull",style:{color:"#ff4444"}},{str:"  Bounty #"+bid+": "+hArg+"h on your head from "+getName(id)+"!",style:{color:"#ff8888"}}])
+        return true
+    }
+    if(cmd==="clearbounty"){
+        const bid=parseInt(args[0])
+        if(isNaN(bid)||!allBounties[bid]){api.sendMessage(id,[{str:"  Bounty not found. Check ID on your sidebar.",style:{color:"#ff8888"}}]);return true}
+        const b=allBounties[bid]
+        if(b.posterName!==getName(id)){api.sendMessage(id,[{str:"  That is not your bounty.",style:{color:"#ff8888"}}]);return true}
+        removeBounty(bid)
+        const myMax=api.getClientOption(id,"maxHealth")||0,refund=b.hearts*HP_PER_HEART,newMax=Math.min(getMaxCap(id),myMax+refund)
+        api.setClientOption(id,"maxHealth",newMax);savePlayerData(id)
+        updateLB(id);refreshAll()
+        api.sendMessage(id,[{icon:"fa-solid fa-coins",style:{color:"#66ff66"}},{str:"  Bounty #"+bid+" cancelled. Refunded "+b.hearts+" hearts.",style:{color:"#66ff66"}}])
+        return true
+    }
+    if(cmd==="jewel"){
+        const jparts=parseQuoted(si>=0?raw.slice(si+1):"")
+        const tName=jparts[0],cArg=jparts[1]
+        if(!tName||!cArg){api.sendMessage(id,[{str:'  Usage: /jewel "<PlayerName>" <code>',style:{color:"#ff8888"}}]);return true}
+        const entry=jewelCodes[id]
+        if(!entry||entry.code!==cArg){api.sendMessage(id,[{str:"  Invalid or expired code.",style:{color:"#ff8888"}}]);return true}
+        if(Date.now()>entry.expires){delete jewelCodes[id];api.sendMessage(id,[{str:"  Code expired. Place another Resurrection Jewel.",style:{color:"#ff8888"}}]);return true}
+        const tId=api.getPlayerId(tName)
+        if(!tId||!api.playerIsInGame(tId)){api.sendMessage(id,[{str:"  Player not found.",style:{color:"#ff8888"}}]);return true}
+        if(!nameIsEliminated[getName(tId)]){api.sendMessage(id,[{str:"  Jewel only works on eliminated players. "+getName(tId)+" still has "+Math.round((api.getClientOption(tId,"maxHealth")||0)/HP_PER_HEART)+" hearts.",style:{color:"#ff8888"}}]);return true}
+        delete jewelCodes[id]
+        revivePlayer(tId,50)
+        updateLB(tId);refreshAll();updateCrown();checkMilestones(tId,50)
+        broadcastAll([{icon:"fa-solid fa-gem",style:{color:"#cc88ff"}},{str:"  ✨ "+getName(id)+" RESURRECTED "+getName(tId)+"! Revived with 5 hearts!",style:{color:"#ff88ff"}}])
+        api.sendMessage(tId,[{icon:"fa-solid fa-gem",style:{color:"#cc88ff"}},{str:"  Resurrected by "+getName(id)+"! You can now respawn.",style:{color:"#ff88ff"}}])
+        api.playSound(tId,"trumpetFlare",0.7,0.8)
+        return true
+    }
+    if(cmd==="sell"){
+        const parts=parseQuoted(si>=0?raw.slice(si+1):"")
+        if(parts.length<4){api.sendMessage(id,[{str:'  Usage: /sell "item name" amount "payment item" amount',style:{color:"#ff8888"}}]);return true}
+        const item=parts[0],amt=parseInt(parts[1]),pay=parts[2],payAmt=parseInt(parts[3])
+        if(isNaN(amt)||amt<1||isNaN(payAmt)||payAmt<1){api.sendMessage(id,[{str:"  Amounts must be positive integers.",style:{color:"#ff8888"}}]);return true}
+        if(api.getInventoryItemAmount(id,item)<amt){api.sendMessage(id,[{str:"  You don't have "+amt+"x "+item+".",style:{color:"#ff8888"}}]);return true}
+        const sn=getName(id),ps=ensureSales(sn),oid=ps.nextId++
+        ps.orders[oid]={id:oid,sellerName:sn,item,amt,pay,payAmt}
+        savePlayerData(id)
+        broadcastAll([{icon:"fa-solid fa-cart-shopping",style:{color:"#ffdd00"}},{str:"  "+sn+" sells "+amt+"x "+item+" for "+payAmt+"x "+pay+" — /accept \""+sn+"\" "+oid,style:{color:"#ffcc44"}}])
+        return true
+    }
+    if(cmd==="sales"){
+        const allSales=listAllSales()
+        if(!allSales.length){api.sendMessage(id,[{str:"  No open sales. Post one with /sell.",style:{color:"#aaaaaa"}}]);return true}
+        api.sendMessage(id,[{str:"━ OPEN SALES ━",style:{color:"#ffdd00"}}])
+        const myName=getName(id)
+        for(const o of allSales){
+            const online=!!nameToId[o.sellerName],mine=o.sellerName===myName
+            api.sendMessage(id,[{str:"  "+o.sellerName+"#"+o.id+" sells "+o.amt+"x "+o.item+" for "+o.payAmt+"x "+o.pay+(online?"":" [OFFLINE]")+(mine?" [YOURS — /cancelsale "+o.id+"]":""),style:{color:mine?"#ffdd44":online?"#cccccc":"#888888"}}])
+        }
+        return true
+    }
+    if(cmd==="accept"){
+        const parts=parseQuoted(si>=0?raw.slice(si+1):"")
+        if(parts.length<2){api.sendMessage(id,[{str:'  Usage: /accept "<SellerName>" <id>',style:{color:"#ff8888"}}]);return true}
+        const sellerName=parts[0],oid=parseInt(parts[1])
+        if(isNaN(oid)){api.sendMessage(id,[{str:"  Sale ID must be a number.",style:{color:"#ff8888"}}]);return true}
+        const ps=playerSales[sellerName]
+        if(!ps||!ps.orders[oid]){api.sendMessage(id,[{str:"  Sale not found. Use /sales to list.",style:{color:"#ff8888"}}]);return true}
+        const o=ps.orders[oid],myName=getName(id)
+        if(o.sellerName===myName){api.sendMessage(id,[{str:"  Cannot accept your own sale.",style:{color:"#ff8888"}}]);return true}
+        const sId=nameToId[sellerName]
+        if(!sId||!api.playerIsInGame(sId)){api.sendMessage(id,[{str:"  "+sellerName+" is offline. You can only buy while the seller is online.",style:{color:"#ff8888"}}]);return true}
+        if(api.getInventoryItemAmount(sId,o.item)<o.amt){delete ps.orders[oid];savePlayerData(sId);api.sendMessage(id,[{str:"  Seller no longer has the items. Sale cancelled.",style:{color:"#ff8888"}}]);return true}
+        if(api.getInventoryItemAmount(id,o.pay)<o.payAmt){api.sendMessage(id,[{str:"  You need "+o.payAmt+"x "+o.pay+" to accept this sale.",style:{color:"#ff8888"}}]);return true}
+        delete ps.orders[oid];savePlayerData(sId)
+        api.removeItemName(sId,o.item,o.amt);api.giveItem(sId,o.pay,o.payAmt)
+        api.removeItemName(id,o.pay,o.payAmt);api.giveItem(id,o.item,o.amt)
+        broadcastAll([{icon:"fa-solid fa-check",style:{color:"#66ff66"}},{str:"  Trade complete! "+myName+" bought "+o.amt+"x "+o.item+" from "+sellerName+".",style:{color:"#66ff66"}}])
+        api.sendMessage(sId,[{str:"  Sold "+o.amt+"x "+o.item+" for "+o.payAmt+"x "+o.pay+".",style:{color:"#66ff66"}}])
+        api.playSound(id,"cashRegister",0.6,1.0);api.playSound(sId,"cashRegister",0.6,1.0)
+        return true
+    }
+    if(cmd==="cancelsale"){
+        const oid=parseInt(args[0])
+        if(isNaN(oid)){api.sendMessage(id,[{str:"  Usage: /cancelsale <id>",style:{color:"#ff8888"}}]);return true}
+        const sn=getName(id),ps=playerSales[sn]
+        if(!ps||!ps.orders[oid]){api.sendMessage(id,[{str:"  Sale not found.",style:{color:"#ff8888"}}]);return true}
+        delete ps.orders[oid];savePlayerData(id)
+        api.sendMessage(id,[{str:"  Sale #"+oid+" cancelled.",style:{color:"#aaaaaa"}}])
+        return true
+    }
+    if(cmd==="grant"){
+        if(!isAdmin(id)){api.sendMessage(id,[{str:"  Unknown command.",style:{color:"#ff8888"}}]);return true}
+        const gparts=parseQuoted(si>=0?raw.slice(si+1):"")
+        if(gparts.length<3){api.sendMessage(id,[{str:'  Usage: /grant "<PlayerName>" hearts|kills|deaths|soulkeys <amount>',style:{color:"#ffdd88"}}]);return true}
+        const tId=api.getPlayerId(gparts[0])
+        if(!tId||!api.playerIsInGame(tId)){api.sendMessage(id,[{str:"  Player not found.",style:{color:"#ff8888"}}]);return true}
+        const feature=gparts[1].toLowerCase(),amount=parseInt(gparts[2])
+        if(isNaN(amount)){api.sendMessage(id,[{str:"  Amount must be a number (can be negative to take).",style:{color:"#ff8888"}}]);return true}
+        const tN=getName(tId)
+        if(feature==="hearts"){
+            const cur=api.getClientOption(tId,"maxHealth")||0,newMax=Math.max(0,Math.min(getMaxCap(tId),cur+amount*HP_PER_HEART))
+            api.setClientOption(tId,"maxHealth",newMax);if((api.getHealth(tId)||0)>newMax)api.setHealth(tId,newMax)
+            if(newMax===0)eliminatePlayer(tId);else{savePlayerData(tId);updateLB(tId);refreshAll();checkMilestones(tId,newMax)}
+            api.sendMessage(tId,[{str:"  An admin "+(amount>=0?"granted you":"took")+" "+Math.abs(amount)+" heart(s). Max HP: "+newMax,style:{color:"#ffdd88"}}])
+        } else if(feature==="kills"){
+            nameKills[tN]=Math.max(0,(nameKills[tN]||0)+amount);savePlayerData(tId);updateLB(tId);refreshAll()
+            api.sendMessage(tId,[{str:"  Admin adjusted your kills by "+amount+". Now: "+nameKills[tN],style:{color:"#ffdd88"}}])
+        } else if(feature==="deaths"){
+            nameDeaths[tN]=Math.max(0,(nameDeaths[tN]||0)+amount);savePlayerData(tId);updateLB(tId);refreshAll()
+            api.sendMessage(tId,[{str:"  Admin adjusted your deaths by "+amount+". Now: "+nameDeaths[tN],style:{color:"#ffdd88"}}])
+        } else if(feature==="soulkeys"){
+            nameSoulKeys[tN]=Math.max(0,Math.min(MAX_SOUL_KEYS,(nameSoulKeys[tN]||0)+amount));savePlayerData(tId)
+            api.sendMessage(tId,[{str:"  Admin set your Soul Keys to "+nameSoulKeys[tN]+"/"+MAX_SOUL_KEYS,style:{color:"#ffdd88"}}])
+        } else{api.sendMessage(id,[{str:"  Unknown feature. Use: hearts kills deaths soulkeys",style:{color:"#ff8888"}}]);return true}
+        api.sendMessage(id,[{str:"  Granted "+feature+" ("+amount+") to "+tN+".",style:{color:"#66ff66"}}])
+        return true
+    }
+    if(cmd==="event"){
+        if(!isAdmin(id)){api.sendMessage(id,[{str:"  Unknown command.",style:{color:"#ff8888"}}]);return true}
+        const evtName=(args[0]||"").toLowerCase()
+        if(evtName==="bloodmoon")startBloodMoon()
+        else if(evtName==="goldenhour")startGoldenHour()
+        else if(evtName==="soulsurge")startSoulSurge()
+        else if(evtName==="heartflood")startHeartFlood()
+        else if(evtName==="plague")startPlague()
+        else if(evtName==="stop")endAnyActiveEvent()
+        else api.sendMessage(id,[{str:"  Events: bloodmoon goldenhour soulsurge heartflood plague stop",style:{color:"#ffdd88"}}])
+        return true
+    }
+    if(cmd==="tp"){
+        if(!isAdmin(id)){api.sendMessage(id,[{str:"  Unknown command.",style:{color:"#ff8888"}}]);return true}
+        const tparts=parseQuoted(si>=0?raw.slice(si+1):"")
+        if(tparts.length<2){api.sendMessage(id,[{str:'  Usage: /tp to "<PlayerName>" | /tp here "<PlayerName>"',style:{color:"#ffdd88"}}]);return true}
+        const tpMode=tparts[0].toLowerCase(),tpName=tparts[1]
+        const tpId=api.getPlayerId(tpName)
+        if(!tpId||!api.playerIsInGame(tpId)){api.sendMessage(id,[{str:"  Player not found: "+tpName,style:{color:"#ff8888"}}]);return true}
+        if(tpMode==="to"){const pos=api.getPosition(tpId);api.setPosition(id,pos);api.sendMessage(id,[{str:"  Teleported to "+tpName+".",style:{color:"#66ff66"}}])}
+        else if(tpMode==="here"){const pos=api.getPosition(id);api.setPosition(tpId,pos);api.sendMessage(id,[{str:"  Teleported "+tpName+" to you.",style:{color:"#66ff66"}}]);api.sendMessage(tpId,[{str:"  You were teleported by an admin.",style:{color:"#ffdd88"}}])}
+        else api.sendMessage(id,[{str:'  Usage: /tp to "<PlayerName>" | /tp here "<PlayerName>"',style:{color:"#ffdd88"}}])
+        return true
+    }
+    if(cmd==="reset"){
+        if(!isAdmin(id)){api.sendMessage(id,[{str:"  Unknown command.",style:{color:"#ff8888"}}]);return true}
+        const rparts=parseQuoted(si>=0?raw.slice(si+1):"")
+        const tName=rparts[0]
+        if(!tName){api.sendMessage(id,[{str:'  Usage: /reset "<PlayerName>"',style:{color:"#ffdd88"}}]);return true}
+        const tId=api.getPlayerId(tName)
+        if(!tId||!api.playerIsInGame(tId)){api.sendMessage(id,[{str:"  Player not found: "+tName+" (must be online).",style:{color:"#ff8888"}}]);return true}
+        const pc=pendingConfirm[id]
+        if(pc&&pc.cmd==="reset"&&pc.targetName===tName&&Date.now()<pc.expires){
+            delete pendingConfirm[id]
+            try{
+                const existing=api.getMoonstoneChestItemSlot(tId,SAVE_SLOT)
+                if(existing&&existing.attributes&&existing.attributes.customDisplayName){api.setMoonstoneChestItemSlot(tId,SAVE_SLOT+1,SAVE_ITEM,1,{customDisplayName:existing.attributes.customDisplayName})}
+                api.setMoonstoneChestItemSlot(tId,SAVE_SLOT,SAVE_ITEM,1,{customDisplayName:""})
+                const tN=getName(tId)
+                nameKills[tN]=0;nameDeaths[tN]=0;nameSoulKeys[tN]=0
+                nameMilestones[tN]={};nameIsEliminated[tN]=false;nameStreaks[tN]=0
+                api.setClientOption(tId,"maxHealth",STARTING_MAX_HP);api.setClientOption(tId,"initialHealth",STARTING_MAX_HP);api.setClientOption(tId,"secsToRespawn",5)
+                updateLB(tId);refreshAll();updateCrown()
+                api.sendMessage(tId,[{icon:"fa-solid fa-skull",style:{color:"#ff4444"}},{str:"  Your data has been reset by an admin. You start fresh with "+STARTING_MAX_HP/HP_PER_HEART+" hearts.",style:{color:"#ff8888"}}])
+                api.sendMessage(id,[{icon:"fa-solid fa-check",style:{color:"#66ff66"}},{str:"  Reset complete. "+tN+"'s data cleared. Backup saved to chest slot "+(SAVE_SLOT+1)+".",style:{color:"#66ff66"}}])
+            }catch(e){api.sendMessage(id,[{str:"  Reset failed: "+String(e),style:{color:"#ff4444"}}])}
+        } else {
+            pendingConfirm[id]={cmd:"reset",targetName:tName,expires:Date.now()+30000}
+            api.sendMessage(id,[{icon:"fa-solid fa-exclamation",style:{color:"#ff8800"}},{str:"  ⚠ This will WIPE "+tName+"'s data and back it up to slot "+(SAVE_SLOT+1)+'. Type /reset "'+tName+'" again within 30s to confirm.',style:{color:"#ff8800"}}])
+        }
+        return true
+    }
+    if(cmd==="restore"){
+        if(!isAdmin(id)){api.sendMessage(id,[{str:"  Unknown command.",style:{color:"#ff8888"}}]);return true}
+        const rparts=parseQuoted(si>=0?raw.slice(si+1):"")
+        const tName=rparts[0]
+        if(!tName){api.sendMessage(id,[{str:'  Usage: /restore "<PlayerName>"',style:{color:"#ffdd88"}}]);return true}
+        const tId=api.getPlayerId(tName)
+        if(!tId||!api.playerIsInGame(tId)){api.sendMessage(id,[{str:"  Player not found: "+tName+" (must be online).",style:{color:"#ff8888"}}]);return true}
+        const pc=pendingConfirm[id]
+        if(pc&&pc.cmd==="restore"&&pc.targetName===tName&&Date.now()<pc.expires){
+            delete pendingConfirm[id]
+            try{
+                const backup=api.getMoonstoneChestItemSlot(tId,SAVE_SLOT+1)
+                if(!backup||!backup.attributes||!backup.attributes.customDisplayName){api.sendMessage(id,[{str:"  No backup found in slot "+(SAVE_SLOT+1)+" for "+tName+".",style:{color:"#ff8888"}}]);return true}
+                api.setMoonstoneChestItemSlot(tId,SAVE_SLOT,SAVE_ITEM,1,{customDisplayName:backup.attributes.customDisplayName})
+                const restored=loadPlayerData(tId)
+                if(restored){
+                    const tN=getName(tId)
+                    nameKills[tN]=restored.kills;nameDeaths[tN]=restored.deaths
+                    nameSoulKeys[tN]=restored.soulKeys;nameMilestones[tN]=restored.milestones
+                    nameIsEliminated[tN]=restored.eliminated;nameStreaks[tN]=0
+                    const rHp=restored.maxHp
+                    api.setClientOption(tId,"maxHealth",rHp);api.setClientOption(tId,"initialHealth",rHp)
+                    if(nameIsEliminated[tN]){api.setClientOption(tId,"maxHealth",0);api.setClientOption(tId,"initialHealth",0);api.setClientOption(tId,"secsToRespawn",999999)}
+                    else api.setClientOption(tId,"secsToRespawn",5)
+                    updateLB(tId);refreshAll();updateCrown()
+                    api.sendMessage(tId,[{icon:"fa-solid fa-gem",style:{color:"#cc88ff"}},{str:"  Your data has been restored by an admin. Hearts: "+Math.round(rHp/HP_PER_HEART)+", Kills: "+restored.kills,style:{color:"#aaffcc"}}])
+                    api.sendMessage(id,[{icon:"fa-solid fa-check",style:{color:"#66ff66"}},{str:"  Restore complete. "+tN+"'s data loaded from slot "+(SAVE_SLOT+1)+".",style:{color:"#66ff66"}}])
+                }
+            }catch(e){api.sendMessage(id,[{str:"  Restore failed: "+String(e),style:{color:"#ff4444"}}])}
+        } else {
+            pendingConfirm[id]={cmd:"restore",targetName:tName,expires:Date.now()+30000}
+            api.sendMessage(id,[{icon:"fa-solid fa-exclamation",style:{color:"#ff8800"}},{str:"  ⚠ This will RESTORE "+tName+"'s data from slot "+(SAVE_SLOT+1)+', overwriting current data. Type /restore "'+tName+'" again within 30s to confirm.',style:{color:"#ff8800"}}])
+        }
+        return true
+    }
+    if(cmd==="remove"){
+        if(!isAdmin(id)){api.sendMessage(id,[{str:"  Unknown command.",style:{color:"#ff8888"}}]);return true}
+        const rmparts=parseQuoted(si>=0?raw.slice(si+1):"")
+        const tName=rmparts[0]
+        if(!tName){api.sendMessage(id,[{str:'  Usage: /remove "<PlayerName>"',style:{color:"#ffdd88"}}]);return true}
+        const tId=api.getPlayerId(tName)
+        if(!tId||!api.playerIsInGame(tId)){api.sendMessage(id,[{str:"  Player not found: "+tName+" (must be online).",style:{color:"#ff8888"}}]);return true}
+        if(isEliminated(tId)){api.sendMessage(id,[{str:"  "+tName+" is already eliminated.",style:{color:"#ff8888"}}]);return true}
+        const rpc=pendingConfirm[id]
+        if(rpc&&rpc.cmd==="remove"&&rpc.targetName===tName&&Date.now()<rpc.expires){
+            delete pendingConfirm[id]
+            try{
+                const existing=api.getMoonstoneChestItemSlot(tId,SAVE_SLOT)
+                if(existing&&existing.attributes&&existing.attributes.customDisplayName){
+                    api.setMoonstoneChestItemSlot(tId,SAVE_SLOT+1,SAVE_ITEM,1,{customDisplayName:existing.attributes.customDisplayName})
+                }
+                eliminatePlayer(tId)
+                api.sendMessage(id,[{icon:"fa-solid fa-check",style:{color:"#66ff66"}},{str:"  "+getName(tId)+" has been eliminated. Backup saved to slot "+(SAVE_SLOT+1)+". Use /restore to undo.",style:{color:"#66ff66"}}])
+            }catch(e){api.sendMessage(id,[{str:"  Remove failed: "+String(e),style:{color:"#ff4444"}}])}
+        } else {
+            pendingConfirm[id]={cmd:"remove",targetName:tName,expires:Date.now()+30000}
+            api.sendMessage(id,[{icon:"fa-solid fa-exclamation",style:{color:"#ff8800"}},{str:"  ⚠ This will ELIMINATE "+tName+" (backs up data to slot "+(SAVE_SLOT+1)+"). Type /remove \"'+tName+'\" again within 30s to confirm.",style:{color:"#ff8800"}}])
+        }
+        return true
+    }
+    return false
+}
+
+onPlayerDamagingOtherPlayer=(atk,vic,dmg,item,part,dbId)=>{
+    if(pendingAuth[atk]||pendingAuth[vic]||pendingSetup.has(atk)||pendingSetup.has(vic))return "preventDamage"
+    if(goldenHourActive&&atk!==vic)return "preventDamage"
+}
+
+onPlayerKilledOtherPlayer=(atk,vic,dmg,item)=>{
+    if(atk===vic||pendingAuth[atk]||pendingAuth[vic]||pendingSetup.has(atk)||pendingSetup.has(vic))return
+    const aMax=api.getClientOption(atk,"maxHealth")||0,vMax=api.getClientOption(vic,"maxHealth")||0
+    const now=Date.now()
+    if(now-(lastKillTime[atk]||0)<=MULTI_KILL_WINDOW)multiKillCount[atk]=(multiKillCount[atk]||1)+1
+    else multiKillCount[atk]=1
+    lastKillTime[atk]=now
+    const multi=multiKillCount[atk],mB=multi>=2?(MULTI_KILL_BONUSES[Math.min(multi,5)]||20):0
+    const aN=getName(atk),vN=getName(vic)
+    let bB=0
+    const bid=bountyByTarget[vN]
+    if(bid){
+        const bounty=allBounties[bid]
+        if(bounty&&bounty.posterName!==aN){
+            bB=bounty.hearts
+            broadcastAll([{icon:"fa-solid fa-coins",style:{color:"#ffd700"}},{str:"  "+aN+" claimed Bounty #"+bid+" ("+bB+"h) on "+vN+"!",style:{color:"#ffaa00"}}])
+            removeBounty(bid)
+            const pId=nameToId[bounty.posterName];if(pId)savePlayerData(pId)
+            api.playSound(atk,"cashRegister",0.6,1.0)
+        } else if(bounty&&bounty.posterName===aN){
+            removeBounty(bid)
+            api.sendMessage(atk,[{str:"  You killed your own bounty target. Bounty removed, no bonus.",style:{color:"#888888"}}])
+        }
+    }
+    const raw=STEAL_PER_KILL+mB+bB,steal=bloodMoonActive?raw*BLOOD_MOON_STEAL_MULT:raw
+    const vNew=Math.max(0,vMax-steal),stolen=vMax-vNew
+    if(vNew===0)eliminatePlayer(vic)
+    else if(stolen>0){api.setClientOption(vic,"maxHealth",vNew);api.setClientOption(vic,"initialHealth",vNew);savePlayerData(vic)}
+    const aNew=Math.min(getMaxCap(atk),aMax+stolen),gained=aNew-aMax
+    if(gained>0){api.setClientOption(atk,"maxHealth",aNew);api.setHealth(atk,aNew)}
+    nameKills[aN]=(nameKills[aN]||0)+1;nameStreaks[aN]=(nameStreaks[aN]||0)+1
+    nameDeaths[vN]=(nameDeaths[vN]||0)+1
+    const nStr=nameStreaks[aN];nameStreaks[vN]=0
+    dbg("kill",aN+" killed "+vN+", stole "+stolen+", gained "+gained)
+    savePlayerData(atk)
+    updateLB(atk);updateLB(vic);refreshAll();updateCrown();checkMilestones(atk,aNew)
+    api.sendMessage(vic,[{str:"━ DEATH RECAP ━",style:{color:"#ff4444"}}])
+    api.sendMessage(vic,[{icon:"fa-solid fa-skull",style:{color:"#ff4444"}},{str:"  Killed by "+aN+" — Hearts: "+Math.round(aNew/HP_PER_HEART)+"  Kills: "+getKills(atk),style:{color:"#cccccc"}}])
+    if(stolen>0)api.sendMessage(vic,[{icon:"Max Health",style:{color:"#ff8888"}},{str:"  Lost "+Math.round(stolen/HP_PER_HEART)+"h — now "+Math.round(vNew/HP_PER_HEART)+"h",style:{color:"#ff8888"}}])
+    if(multi>=2){broadcastAll([{icon:"fa-solid fa-bolt",style:{color:"#ffff00"}},{str:"  "+aN+" — "+(MULTI_KILL_NAMES[Math.min(multi,5)]||"RAMPAGE")+"!"+(mB>0?" (+"+mB+"h)":""),style:{color:"#ffffff"}}]);api.playSound(atk,"exp_levelup",0.6,1.0+(multi*0.1))}
+    if(STREAK_MILESTONES.includes(nStr)){broadcastAll([{icon:"fa-solid fa-fire",style:{color:"#ff6600"}},{str:"  "+aN+" is on a "+nStr+"-kill streak!",style:{color:"#ff8800"}}]);api.playSound(atk,"trumpetNote1",0.5,1.2)}
+    if(gained>0){const fb=[{icon:"Max Health",style:{color:"#ff4d4d"}},{str:"  +"+gained+" max HP",style:{color:"#66ff66"}}];if(mB>0)fb.push({str:" (+"+mB+" multi)",style:{color:"#ffff88"}});if(bB>0)fb.push({str:" (+"+bB+" bounty)",style:{color:"#ffdd00"}});if(bloodMoonActive)fb.push({str:" (Moon x2!)",style:{color:"#ff4400"}});api.sendFlyingMiddleMessage(atk,fb,110)}
+    if(stolen>0){api.playSound(atk,"levelup",0.5,1.3);api.playSound(vic,"horrorFright",0.3,1.0);const p=api.getPosition(atk);api.playParticleEffect({presetId:"healthRegenInner",pos1:[p[0],p[1],p[2]],pos2:[p[0]+1,p[1]+1,p[2]+1]})}
+}
+
+onPlayerAttemptCraft=(id,itemName)=>{if(itemName===MOONSTONE_CHEST)return "preventCraft"}
+onPlayerCraft=(id,itemName,craftingIdx,recipe,craftTimes)=>{
+    if(pendingAuth[id]||pendingSetup.has(id))return
+    const map={[CORE_ITEM]:["Core of the Underworld","Required to craft a Resurrection Jewel."],
+               [HEART_VESSEL_ITEM]:[VD,"Place to gain +10 max HP (up to your Soul Key tier cap)."],
+               [SOUL_KEY_ITEM]:[SKD,"Place to unlock the next heart tier (30 or 40 hearts). Max 2 per player."],
+               [LOSERS_REVENGE_ITEM]:[LRD,"LAST PLACE ONLY (5+ players): Place for 2-3 random hearts and 3 Draugr Knights on the leader."],
+               [JEWEL_ITEM]:[JWD,"Place to receive a code. /jewel <PlayerName> <code> to revive a 0-heart player (+5 hearts)."]}
+    if(map[itemName]){api.removeItemName(id,itemName,craftTimes);api.giveItem(id,itemName,craftTimes,{customDisplayName:map[itemName][0],customDescription:map[itemName][1]})}
+}
+
+onPlayerChangeBlock=(id,x,y,z,fromBlock,toBlock,droppedItem,fromInfo,toInfo)=>{
+    if(pendingAuth[id]||pendingSetup.has(id))return "preventChange"
+    if(toBlock.startsWith(MOONSTONE_CHEST))return "preventChange"
+    if(toBlock!==HEART_VESSEL_ITEM&&toBlock!==SOUL_KEY_ITEM&&toBlock!==LOSERS_REVENGE_ITEM&&toBlock!==JEWEL_ITEM)return
+    const held=getHeldSlot(id);if(!held||!held.attributes)return
+    const dn=held.attributes.customDisplayName
+    if(dn!==VD&&dn!==SKD&&dn!==LRD&&dn!==JWD)return
+    api.removeItemName(id,toBlock,1)
+    const n=getName(id)
+    dbg("place",n+" placed "+dn)
+    if(dn===VD){
+        const cur=api.getClientOption(id,"maxHealth")||0,cap=getMaxCap(id)
+        if(cur>=cap){api.sendMessage(id,[{str:"  Heart Vessel: Already at your tier cap! Use a Soul Key to unlock more.",style:{color:"#ffdd66"}}]);api.giveItem(id,HEART_VESSEL_ITEM,1,held.attributes)}
+        else{const nm=Math.min(cur+HP_PER_HEART,cap);api.setClientOption(id,"maxHealth",nm);api.setHealth(id,nm);savePlayerData(id);updateLB(id);refreshAll();updateCrown();checkMilestones(id,nm);api.sendFlyingMiddleMessage(id,[{icon:"Health",style:{color:"#ff88ff"}},{str:"  +10 max HP — Heart Vessel consumed!",style:{color:"#ff88ff"}}],120);api.playSound(id,"trumpetFlare",0.6,1.0)}
+    } else if(dn===SKD){
+        if(getSoulKeys(id)>=MAX_SOUL_KEYS){api.sendMessage(id,[{str:"  Soul Key: Already at maximum ("+MAX_SOUL_KEYS+").",style:{color:"#ffdd66"}}]);api.giveItem(id,SOUL_KEY_ITEM,1,held.attributes)}
+        else{nameSoulKeys[n]=(nameSoulKeys[n]||0)+1;const nc=getMaxCap(id);savePlayerData(id);broadcastAll([{icon:"fa-solid fa-key",style:{color:"#ccaaff"}},{str:"  "+n+" used a Soul Key! New cap: "+Math.round(nc/HP_PER_HEART)+"h",style:{color:"#ccaaff"}}]);api.sendFlyingMiddleMessage(id,[{icon:"fa-solid fa-key",style:{color:"#ccaaff"}},{str:"  Soul Key activated! Cap → "+Math.round(nc/HP_PER_HEART)+"h!",style:{color:"#ccaaff"}}],120);api.playSound(id,"trumpetFlare",0.7,0.9);refreshAll()}
+    } else if(dn===LRD){
+        const activePlayers=api.getPlayerIds().filter(p=>!pendingAuth[p]&&!pendingSetup.has(p)).length
+        if(activePlayers<=4){api.sendMessage(id,[{str:"  Loser's Revenge requires more than 4 players online.",style:{color:"#ff8888"}}]);api.giveItem(id,LOSERS_REVENGE_ITEM,1,held.attributes)}
+        else if(!isLastPlace(id)){api.sendMessage(id,[{str:"  Loser's Revenge: Only the player in LAST PLACE can use this!",style:{color:"#ff8888"}}]);api.giveItem(id,LOSERS_REVENGE_ITEM,1,held.attributes)}
+        else{
+            const cur=api.getClientOption(id,"maxHealth")||0,cap=getMaxCap(id)
+            const heartsGained=Math.floor(Math.random()*2+2)   
+            const nm=Math.min(cur+heartsGained*HP_PER_HEART,cap),gained=nm-cur
+            if(gained>0){api.setClientOption(id,"maxHealth",nm);api.setHealth(id,nm);updateLB(id)}
+            savePlayerData(id);const lid=getLeaderId();if(lid&&lid!==id)spawnRevengeKnights(lid)
+            refreshAll();updateCrown();checkMilestones(id,nm)
+            api.sendFlyingMiddleMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#cc0000"}},{str:"  Loser's Revenge!"+(gained>0?" +"+heartsGained+" hearts":"")+" — Knights unleashed!",style:{color:"#cc4444"}}],120)
+            api.playSound(id,"horrorAccent1",0.8,0.9)
+        }
+    } else if(dn===JWD){
+        const code=String(Math.floor(Math.random()*9000)+1000)
+        jewelCodes[id]={code,expires:Date.now()+JEWEL_TTL}
+        api.sendMessage(id,[{icon:"fa-solid fa-gem",style:{color:"#cc88ff"}},{str:"  Jewel activated! Code: "+code+" — /jewel \"<PlayerName>\" "+code+" (expires 2min)",style:{color:"#cc88ff"}}])
+    }
+    return "preventChange"
+}
+
+onRespawnRequest=(id)=>{
+    if(pendingAuth[id]||pendingSetup.has(id))return true
+    if(isEliminated(id)){api.sendMessage(id,[{icon:"fa-solid fa-skull",style:{color:"#cc0000"}},{str:"  You have 0 hearts. Ask another player to use a Resurrection Jewel on you.",style:{color:"#ff4444"}}]);return true}
+    api.setClientOption(id,"initialHealth",api.getClientOption(id,"maxHealth")||0)
+    updateDisplay(id)
+}
+
+tick=(ms)=>{
+    tickCounter+=ms;knightTimer+=ms;saveTimer+=ms
+    const now=Date.now()
+    if(pendingSetup.size>0)for(const pid of [...pendingSetup]){pendingSetup.delete(pid);if(api.playerIsInGame(pid)){dbg("tick","running setupPlayer for queued id "+pid);setupPlayer(pid)}}
+    for(const pid in pendingAuth)if(now-pendingAuth[pid]>AUTH_TIMEOUT){api.kickPlayer(pid,"Auth timeout. Reconnect and /pw <password>.");delete pendingAuth[pid]}
+    if(!isAnyEventActive()){
+        bloodMoonTimer+=ms;goldenHourTimer+=ms;soulSurgeTimer+=ms;heartFloodTimer+=ms;plagueTimer+=ms
+        if(bloodMoonTimer>=BLOOD_MOON_INTERVAL)startBloodMoon()
+        else if(goldenHourTimer>=GOLDEN_HOUR_INTERVAL)startGoldenHour()
+        else if(soulSurgeTimer>=SOUL_SURGE_INTERVAL)startSoulSurge()
+        else if(heartFloodTimer>=HEART_FLOOD_INTERVAL)startHeartFlood()
+        else if(plagueTimer>=PLAGUE_INTERVAL)startPlague()
+    }
+    if(bloodMoonActive){bloodMoonElapsed+=ms;if(bloodMoonElapsed>=BLOOD_MOON_DURATION)endBloodMoon()}
+    if(goldenHourActive){goldenHourElapsed+=ms;if(goldenHourElapsed>=GOLDEN_HOUR_DURATION)endGoldenHour()}
+    if(soulSurgeActive){soulSurgeElapsed+=ms;if(soulSurgeElapsed>=SOUL_SURGE_DURATION)endSoulSurge()}
+    if(heartFloodActive){heartFloodElapsed+=ms;if(heartFloodElapsed>=HEART_FLOOD_DURATION)endHeartFlood()}
+    if(plagueActive){plagueElapsed+=ms;plagueTickTimer+=ms;if(plagueTickTimer>=PLAGUE_TICK){plagueTickTimer=0;plagueTick()}if(plagueElapsed>=PLAGUE_DURATION)endPlague()}
+    if(knightTimer>=5000){knightTimer=0;if(revengeKnightIds.length>0){const lid=getLeaderId();let i=revengeKnightIds.length;while(i--){const mid=revengeKnightIds[i];try{if(lid)api.setMobAiState(mid,"chasing",{targetId:lid})}catch(e){revengeKnightIds.splice(i,1)}}}}
+    if(tickCounter>=2000){tickCounter=0;const now2=Date.now();for(const pid in jewelCodes)if(now2>jewelCodes[pid].expires)delete jewelCodes[pid];for(const pid in pendingConfirm)if(now2>pendingConfirm[pid].expires)delete pendingConfirm[pid];refreshAll()}
+    if(saveTimer>=30000){saveTimer=0;for(const id of api.getPlayerIds())if(!pendingAuth[id]&&!pendingSetup.has(id))savePlayerData(id)}
+    for(const pid in spawnTeleportTimers){
+        spawnTeleportTimers[pid]+=ms
+        if(spawnTeleportTimers[pid]>=500){spawnTeleportTimers[pid]=0;if(api.playerIsInGame(pid))api.setPosition(pid,SPAWN_POS)}
+    }
+    elimClearTimer+=ms
+    if(elimClearTimer>=400){
+        elimClearTimer=0
+        for(const id of api.getPlayerIds()){
+            if(!pendingAuth[id]&&!pendingSetup.has(id)&&isEliminated(id)){
+                try{api.clearInventory(id)}catch(e){dbg("elimclear","clearInventory failed: "+String(e))}
+            }
+        }
+    }
+}
