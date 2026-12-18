@@ -97,9 +97,9 @@ const MOONSTONE_CHEST = "Moonstone Chest",
   SERVER_CURRENCY = "Lucky Block"
 
 /* ── World ── */
-const SPAWN_POS = [-243, 5, 80]
-const SPAWN_CORNER_1 = [-344, -100, -20],
-  SPAWN_CORNER_2 = [-142, 1000, 181]
+const SPAWN_POS = ["???", "???", "???"]
+const SPAWN_CORNER_1 = ["???", "???", "???"],
+  SPAWN_CORNER_2 = ["???", "???", "???"]
 
 /* ── Saving and inventory ── */
 const SAVE_SLOT = 0
