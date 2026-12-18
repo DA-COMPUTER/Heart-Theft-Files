@@ -1,0 +1,107 @@
+Copyright (c) 2026 Da_Computer
+
+All Rights Reserved.
+
+This software, Heart Theft (version 4.0 and any later version), together with its
+accompanying documentation (PLAYER.md, ADMIN.md, TESTING.md, README.md and this
+LICENSE) and associated files (collectively, the "Software"), is the exclusive
+property of the author.
+
+--------------------------------------------------
+Permitted use: viewing only
+--------------------------------------------------
+
+You may view, read and study the Software for personal, non-commercial purposes.
+
+--------------------------------------------------
+Prohibited use
+--------------------------------------------------
+
+Unless you have prior written permission from the author, you may NOT:
+
+- Run, install or deploy the Software on any server, world, lobby or game, public
+  or private, including pasting it into a Bloxd.io World Code editor
+- Use the Software, or any part of it, to host or operate a game or service for
+  anyone else
+- Copy, reproduce, fork, mirror, or redistribute the Software or any part of it,
+  in original or modified form, including by publishing it elsewhere
+- Modify, adapt, translate, or create derivative works from the Software
+- Sublicense, sell, rent, or otherwise commercialise the Software
+- Remove or alter this notice or any copyright or attribution notice
+
+Viewing the Software on the platform where the author published it, and quoting
+short excerpts for commentary, criticism or review with attribution, are allowed.
+
+--------------------------------------------------
+AI Assistance Notice
+--------------------------------------------------
+
+This Software was developed with the assistance of AI tools, including Claude
+(Anthropic), through an iterative, "vibe-coded" process with significant human
+direction, testing, review, and modification by the author.
+
+The author retains full ownership and control over the final Software and its
+implementation. AI assistance does not grant any rights to third parties to use,
+copy, modify, or distribute this Software.
+
+--------------------------------------------------
+Third-Party API Notice
+--------------------------------------------------
+
+This Software is written for the "Bloxd.io Code API" (World Code), a public API
+owned and controlled by its respective owners and not by the author.
+
+API Source Repository:
+https://github.com/Bloxdy/code-api
+
+All rights to the Bloxd.io Code API, its implementation, its documentation, and
+any associated code or data belong to their respective owners.
+
+The Software does not include or redistribute the source code of the Bloxd.io
+Code API. It communicates with the game only through the API's documented
+callbacks and functions. The Software does contain a list of official item and
+block names, taken from the API's published name lists, which is used to validate
+player input. That list remains the property of its owners.
+
+The author makes no claim of ownership over the Bloxd.io Code API or its data
+and is not responsible for its availability, behavior, or content.
+
+Users of this Software are responsible for complying with any terms, conditions,
+or usage policies associated with the Bloxd.io Code API and the Bloxd.io game.
+
+--------------------------------------------------
+Anti-Circumvention and Abuse Clause
+--------------------------------------------------
+
+You are strictly prohibited from using, analyzing, modifying, or interacting with
+this Software or its source code for the purpose of:
+
+- Bypassing, exploiting, or circumventing any security measure, including the
+  server password, admin checks, the forbidden-area protection, or build protection
+- Gaining unauthorized advantages within the associated game or services, such as
+  duplicating items, altering hearts, or changing bounty, trade, or reward results
+- Interfering with server functionality, game balance, or intended mechanics
+- Reverse engineering the Software with the intent to exploit vulnerabilities
+
+Responsible disclosure of a security issue to the author is welcome and is not a
+violation of this clause.
+
+Any attempt to bypass, exploit, or undermine the integrity of the Software or its
+associated services may result in termination of your access to the Software and
+related services, and the author may report the conduct to the operators of the
+relevant platforms.
+
+This clause applies regardless of whether such actions are performed directly or
+through modified versions, automated tools, or third-party software.
+
+--------------------------------------------------
+Disclaimer
+--------------------------------------------------
+
+This Software is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability, fitness
+for a particular purpose, and noninfringement.
+
+In no event shall the author be liable for any claim, damages, or other
+liability, arising from, out of, or in connection with the Software or the use or
+other dealings in the Software.
